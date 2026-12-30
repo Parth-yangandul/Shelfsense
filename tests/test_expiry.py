@@ -6,7 +6,7 @@ TODAY = date(2027, 1, 10)
 
 
 def row(user, name, day):
-    return {"user_id": user, "email": f"{user}@example.com", "item_name": name, "expiry_date": day}
+    return {"user_id": user, "email": f"{user}@example.com", "item_id": name, "item_name": name, "expiry_date": day}
 
 
 def test_alerts_today_one_day_and_three_days_grouped_by_user():
@@ -31,3 +31,9 @@ def test_one_failed_email_does_not_stop_the_rest(monkeypatch):
     monkeypatch.setattr(expiry, "scan_all", lambda: [row("a", "x", "2027-01-10"), row("b", "y", "2027-01-10")])
     monkeypatch.setattr(expiry, "today_ist", lambda: TODAY)
     assert expiry.handler({}, None) == {"emails_sent": 1, "failed": 1}
+
+
+def test_every_member_gets_the_kitchen_digest():
+    members = [{"user_id": "a", "item_id": f"member#{m}", "email": f"{m}@example.com"} for m in "ab"]
+    mail = expiry.build_alerts(members + [row("a", "milk", "2027-01-10")], TODAY)
+    assert set(mail) == {"a@example.com", "b@example.com"}
