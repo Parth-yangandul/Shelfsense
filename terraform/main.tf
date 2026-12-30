@@ -12,7 +12,15 @@ provider "aws" {
   }
 }
 
-variable "sender_email" { type = string }
+variable "sender_email" {
+  type      = string
+  sensitive = true
+}
+
+variable "git_sha" {
+  type    = string
+  default = "local"
+}
 
 data "aws_caller_identity" "me" {}
 data "aws_region" "here" {}
@@ -58,7 +66,7 @@ resource "aws_ses_email_identity" "sender" {
 
 data "archive_file" "api" {
   type        = "zip"
-  source_dir  = "${path.module}/../api"
+  source_dir  = "${path.module}/../build/package"
   output_path = "${path.module}/build/api.zip"
   excludes    = ["__pycache__"]
 }
@@ -67,7 +75,7 @@ locals {
   functions = {
     items = {
       env     = {}
-      actions = ["dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+      actions = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
       extra   = []
     }
     expiry = {
@@ -89,8 +97,9 @@ resource "aws_cloudwatch_log_group" "fn" {
 }
 
 resource "aws_iam_role" "fn" {
-  for_each = local.functions
-  name     = "shelfsense-${each.key}"
+  for_each             = local.functions
+  name                 = "shelfsense-${each.key}"
+  permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.me.account_id}:policy/shelfsense-boundary"
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
@@ -118,8 +127,13 @@ resource "aws_lambda_function" "fn" {
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
   timeout          = each.key == "expiry" ? 60 : 10
+  logging_config {
+    log_format            = "JSON"
+    application_log_level = "INFO"
+    system_log_level      = "WARN"
+  }
   environment {
-    variables = merge({ TABLE_NAME = aws_dynamodb_table.items.name }, each.value.env)
+    variables = merge({ TABLE_NAME = aws_dynamodb_table.items.name, VERSION = var.git_sha }, each.value.env)
   }
   depends_on = [aws_cloudwatch_log_group.fn, aws_iam_role_policy.fn]
 }
@@ -154,6 +168,12 @@ resource "aws_apigatewayv2_route" "items" {
   target             = "integrations/${aws_apigatewayv2_integration.items.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+}
+
+resource "aws_apigatewayv2_route" "health" {
+  api_id    = aws_apigatewayv2_api.api.id
+  route_key = "GET /health"
+  target    = "integrations/${aws_apigatewayv2_integration.items.id}"
 }
 
 resource "aws_apigatewayv2_stage" "default" {

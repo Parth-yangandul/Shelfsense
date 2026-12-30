@@ -1,5 +1,7 @@
 import json
+import logging
 import os
+import time
 import uuid
 from datetime import date, datetime, timezone
 
@@ -8,6 +10,8 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+log = logging.getLogger()
+VERSION = os.environ.get("VERSION", "local")
 
 FIELDS = ("item_name", "expiry_date", "quantity")
 
@@ -47,7 +51,7 @@ def clean(raw, require):
     return out
 
 
-def handler(event, context):
+def items_request(event):
     claims = event["requestContext"]["authorizer"]["jwt"]["claims"]
     user = claims["sub"]  # never taken from the request
     route = event["routeKey"]
@@ -94,3 +98,23 @@ def handler(event, context):
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
             return reply(404, {"message": "item not found"})
         raise  # Lambda logs it and returns 500 without leaking details
+
+
+def health():
+    try:
+        table.get_item(Key={"user_id": "health", "item_id": "health"})
+    except Exception:
+        log.exception("health check failed")
+        return reply(503, {"status": "degraded", "version": VERSION})
+    return reply(200, {"status": "ok", "version": VERSION})
+
+
+def handler(event, context):
+    start = time.monotonic()
+    route = event["routeKey"]
+    response = health() if route == "GET /health" else items_request(event)
+    log.info("request", extra={
+        "route": route, "status": response["statusCode"],
+        "duration_ms": round((time.monotonic() - start) * 1000), "version": VERSION,
+    })
+    return response

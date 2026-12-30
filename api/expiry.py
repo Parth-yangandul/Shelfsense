@@ -50,4 +50,5 @@ def handler(event, context):
         except Exception:
             log.exception("alert email failed")  # no address in the log
             failed += 1
+    log.info("expiry run", extra={"emails_sent": sent, "failed": failed, "version": os.environ.get("VERSION", "local")})
     return {"emails_sent": sent, "failed": failed}

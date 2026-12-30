@@ -81,3 +81,31 @@ def test_cannot_touch_another_users_item():
     item_id = call("POST /items", body=MILK)[1]["item_id"]
     assert call("DELETE /items/{id}", user="u2", item_id=item_id)[0] == 404
     assert call("PATCH /items/{id}", user="u2", body={"quantity": "0"}, item_id=item_id)[0] == 404
+
+
+def health(table_ok, table):
+    def get_item(**kw):
+        if not table_ok:
+            raise RuntimeError("no table")
+        return {}
+
+    table.get_item = get_item
+    res = items.handler({"routeKey": "GET /health"}, None)
+    return res["statusCode"], json.loads(res["body"])
+
+
+def test_health_ok_without_sign_in(table):
+    assert health(True, table) == (200, {"status": "ok", "version": items.VERSION})
+
+
+def test_health_degraded_when_table_unreachable(table):
+    assert health(False, table)[0] == 503
+
+
+def test_request_log_has_no_user_data(caplog):
+    with caplog.at_level("INFO"):
+        call("POST /items", body=MILK)
+    record = next(r for r in caplog.records if r.message == "request")
+    assert (record.route, record.status) == ("POST /items", 201)
+    logged = str([r.__dict__ for r in caplog.records])
+    assert "Milk" not in logged and "example.com" not in logged

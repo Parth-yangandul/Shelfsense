@@ -8,6 +8,7 @@ A food inventory tracker: add groceries with expiry dates and get an email befor
 - Add, edit and delete items
 - Fresh, expiring soon and expired status, plus a chart by expiry date
 - Daily email at 8:30 AM IST for items expiring today, tomorrow or in 3 days
+- `GET /health` (no sign-in) reports status and the deployed version
 
 Recipe suggestions are coming back in a later phase.
 
@@ -40,6 +41,7 @@ tests/      Unit tests
 3. Run:
 
    ```bash
+   python scripts/build.py
    cd terraform
    terraform init
    terraform apply
