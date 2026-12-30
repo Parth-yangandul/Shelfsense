@@ -29,7 +29,7 @@ variable "git_sha" {
 
 variable "web_origin" {
   type    = string
-  default = "https://shelfsense-web-typo.vercel.app"
+  default = "https://shelfsense-web-blue.vercel.app"
 }
 
 variable "model" {
