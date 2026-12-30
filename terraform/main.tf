@@ -27,6 +27,16 @@ variable "git_sha" {
   default = "local"
 }
 
+variable "web_origin" {
+  type    = string
+  default = ""
+}
+
+variable "model" {
+  type    = string
+  default = "openai/gpt-oss-20b"
+}
+
 data "aws_caller_identity" "me" {}
 data "aws_region" "here" {}
 
@@ -92,6 +102,15 @@ locals {
         Resource = "arn:aws:ses:${data.aws_region.here.region}:${data.aws_caller_identity.me.account_id}:identity/*"
       }]
     }
+    recipes = {
+      env     = { GROQ_KEY_PARAM = "/shelfsense/groq_api_key", MODEL = var.model }
+      actions = ["dynamodb:GetItem", "dynamodb:Query"]
+      extra = [{
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = "arn:aws:ssm:${data.aws_region.here.region}:${data.aws_caller_identity.me.account_id}:parameter/shelfsense/groq_api_key"
+      }]
+    }
   }
 }
 
@@ -131,7 +150,7 @@ resource "aws_lambda_function" "fn" {
   handler          = "${each.key}.handler"
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
-  timeout          = each.key == "expiry" ? 60 : 10
+  timeout          = { items = 10, expiry = 60, recipes = 29 }[each.key]
   logging_config {
     log_format            = "JSON"
     application_log_level = "INFO"
@@ -146,6 +165,11 @@ resource "aws_lambda_function" "fn" {
 resource "aws_apigatewayv2_api" "api" {
   name          = "shelfsense"
   protocol_type = "HTTP"
+  cors_configuration {
+    allow_origins = compact(["http://localhost:8000", var.web_origin])
+    allow_methods = ["GET", "POST", "PATCH", "DELETE"]
+    allow_headers = ["authorization", "content-type"]
+  }
 }
 
 resource "aws_apigatewayv2_authorizer" "jwt" {
@@ -167,7 +191,11 @@ resource "aws_apigatewayv2_integration" "items" {
 }
 
 resource "aws_apigatewayv2_route" "items" {
-  for_each           = toset(["GET /items", "POST /items", "PATCH /items/{id}", "DELETE /items/{id}"])
+  for_each = toset([
+    "GET /items", "POST /items", "PATCH /items/{id}", "DELETE /items/{id}",
+    "GET /report", "GET /shopping", "POST /shopping", "DELETE /shopping/{id}",
+    "GET /household", "POST /household/invite", "POST /household/join", "POST /household/leave",
+  ])
   api_id             = aws_apigatewayv2_api.api.id
   route_key          = each.value
   target             = "integrations/${aws_apigatewayv2_integration.items.id}"
@@ -185,6 +213,12 @@ resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.api.id
   name        = "$default"
   auto_deploy = true
+  route_settings {
+    route_key              = "POST /recipes"
+    throttling_burst_limit = 2
+    throttling_rate_limit  = 1
+  }
+  depends_on = [aws_apigatewayv2_route.recipes]
   default_route_settings {
     throttling_burst_limit = 10
     throttling_rate_limit  = 5
@@ -215,4 +249,27 @@ resource "aws_lambda_permission" "daily" {
   function_name = aws_lambda_function.fn["expiry"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.daily.arn
+}
+
+resource "aws_apigatewayv2_integration" "recipes" {
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["recipes"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "recipes" {
+  api_id             = aws_apigatewayv2_api.api.id
+  route_key          = "POST /recipes"
+  target             = "integrations/${aws_apigatewayv2_integration.recipes.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+}
+
+resource "aws_lambda_permission" "recipes" {
+  statement_id  = "api"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["recipes"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
 }

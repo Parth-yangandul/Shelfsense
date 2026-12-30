@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; }
+body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 1rem; line-height: 1.5; }
+label { display: block; margin: 0.5rem 0; }
+input { display: block; width: 100%; box-sizing: border-box; padding: 0.4rem; font: inherit; }
+button { margin: 0.25rem 0.25rem 0.25rem 0; padding: 0.35rem 0.75rem; font: inherit; }
+li { margin-bottom: 0.5rem; }
+#message { font-weight: 600; }
+[hidden] { display: none !important; }

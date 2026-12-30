@@ -17,12 +17,21 @@ def today_ist():
 
 
 def build_alerts(rows, today):
-    """Map each email address to the text of its alert."""
+    """Map each email address to the text of its digest."""
+    members = {}
+    for row in rows:
+        if row["item_id"].startswith("member#") and row.get("email"):
+            members.setdefault(row["user_id"], set()).add(row["email"])
     lines = {}
     for row in rows:
+        if "expiry_date" not in row:
+            continue
         days = (date.fromisoformat(row["expiry_date"]) - today).days
-        if days in WHEN and row.get("email"):
-            lines.setdefault(row["email"], []).append(f"- {row['item_name']}: expires {WHEN[days]}")
+        if days not in WHEN:
+            continue
+        # a kitchen nobody has shared has no member rows
+        for email in members.get(row["user_id"]) or filter(None, [row.get("email")]):
+            lines.setdefault(email, []).append(f"- {row['item_name']}: expires {WHEN[days]}")
     return {email: "Use these soon:\n" + "\n".join(sorted(v)) for email, v in lines.items()}
 
 

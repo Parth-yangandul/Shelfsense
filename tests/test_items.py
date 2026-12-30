@@ -28,8 +28,12 @@ class FakeTable:
         for alias, name in ExpressionAttributeNames.items():
             row[name] = ExpressionAttributeValues[":" + alias[1:]]
 
+    def get_item(self, Key, **kw):
+        row = self.rows.get((Key["user_id"], Key["item_id"]))
+        return {"Item": row} if row else {}
+
     def delete_item(self, Key, **kw):
-        del self.rows[self._need(Key)]
+        return {"Attributes": self.rows.pop(self._need(Key))}
 
 
 @pytest.fixture(autouse=True)
@@ -39,10 +43,11 @@ def table(monkeypatch):
     return fake
 
 
-def call(route, user="u1", body=None, item_id=None):
+def call(route, user="u1", body=None, item_id=None, query=None):
     event = {
         "routeKey": route,
         "requestContext": {"authorizer": {"jwt": {"claims": {"sub": user, "email": f"{user}@example.com"}}}},
+        "queryStringParameters": query,
         "pathParameters": {"id": item_id} if item_id else None,
         "body": body if isinstance(body, str) or body is None else json.dumps(body),
     }
@@ -109,3 +114,51 @@ def test_request_log_has_no_user_data(caplog):
     assert (record.route, record.status) == ("POST /items", 201)
     logged = str([r.__dict__ for r in caplog.records])
     assert "Milk" not in logged and "example.com" not in logged
+
+
+def join(owner="u1", guest="u2"):
+    code = call("POST /household/invite", user=owner)[1]["code"]
+    assert call("POST /household/join", user=guest, body={"code": code})[0] == 200
+    return code
+
+
+def test_member_sees_the_same_items_until_leaving():
+    call("POST /items", body=MILK)
+    join()
+    assert [i["item_name"] for i in call("GET /items", user="u2")[1]] == ["Milk"]
+    assert len(call("GET /household", user="u2")[1]["members"]) == 2
+    assert call("POST /household/leave", user="u2")[0] == 200
+    assert call("GET /items", user="u2")[1] == []
+
+
+def test_invite_works_once():
+    code = join()
+    assert call("POST /household/join", user="u3", body={"code": code})[0] == 404
+
+
+def test_owner_with_members_cannot_leave_or_move():
+    join()
+    assert call("POST /household/leave")[0] == 400
+    code = call("POST /household/invite", user="u3")[1]["code"]
+    assert call("POST /household/join", body={"code": code})[0] == 400
+
+
+def test_internal_rows_cannot_be_reached_as_items(table):
+    join()
+    assert call("DELETE /items/{id}", user="u2", item_id="member#u1")[0] == 404
+    assert ("u1", "member#u1") in table.rows
+
+
+def test_used_and_wasted_show_in_report():
+    for outcome in ("used", "wasted"):
+        item_id = call("POST /items", body=MILK)[1]["item_id"]
+        assert call("DELETE /items/{id}", item_id=item_id, query={"outcome": outcome})[0] == 200
+    assert call("GET /items")[1] == []
+    assert call("GET /report")[1] == {"used": 1, "wasted": 1, "top_wasted": [["Milk", 1]]}
+
+
+def test_shopping_list():
+    entry = call("POST /shopping", body={"name": "Eggs"})[1]
+    assert [e["name"] for e in call("GET /shopping")[1]] == ["Eggs"]
+    assert call("DELETE /shopping/{id}", item_id=entry["id"])[0] == 200
+    assert call("GET /shopping")[1] == []

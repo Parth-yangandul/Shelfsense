@@ -56,6 +56,7 @@ resource "aws_iam_policy" "boundary" {
     Statement = [
       { Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem", "dynamodb:DeleteItem"], Resource = local.table },
       { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${local.logs}:*" },
+      { Effect = "Allow", Action = "ssm:GetParameter", Resource = "arn:aws:ssm:${local.region}:${local.account}:parameter/shelfsense/*" },
       { Effect = "Allow", Action = "ses:SendEmail", Resource = "arn:aws:ses:${local.region}:${local.account}:identity/*" },
     ]
   })
