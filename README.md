@@ -1,130 +1,76 @@
 # 🛒 ShelfSense
 
-*A smart food inventory tracker that helps you manage your groceries, alerts you before they expire, and even suggests recipes! 🍅⏰📬*
+A food inventory tracker: add groceries with expiry dates and get an email before they go off.
 
-![Badges](https://img.shields.io/badge/Backend-AWS%20Lambda-yellow?style=flat-square&logo=amazonaws)
-![Badges](https://img.shields.io/badge/Frontend-Streamlit-red?style=flat-square&logo=streamlit)
-![Badges](https://img.shields.io/badge/API-Spoonacular-green?style=flat-square)
-![Badges](https://img.shields.io/badge/IaC-Terraform-purple?style=flat-square&logo=terraform)
+## Features
 
----
+- Sign up and sign in; each user sees only their own items
+- Add, edit and delete items
+- Fresh, expiring soon and expired status, plus a chart by expiry date
+- Daily email at 8:30 AM IST for items expiring today, tomorrow or in 3 days
 
-## 🌟 Features
+Recipe suggestions are coming back in a later phase.
 
-* 📥 **Add Items**: Enter item name, quantity, and expiry date.
-* 🔍 **View Items**: See your inventory in a clean dashboard.
-* 🔄 **Update/Delete Items**: Easily modify or remove items.
-* 🕒 **Expiry Alerts**: Get notified via SMS/email before items expire.
-* 🍽️ **Recipe Suggestions**: Smart recipes using soon-to-expire items.
-* 📊 **Analytics (Optional)**: View ingredient usage trends.
-* 🔁 **Daily Check**: Uses AWS EventBridge to run expiry checks daily.
-
----
-
-## 📸 Screenshots
-
-| Add Items | View Items | Expiring Items with Recipes |
-| --------- | ---------- | --------------------------- |
-| ![Add](images/add.png) | ![View](images/view.png) | ![Expire](images/exp.png) |
-
----
-
-## 🔧 Built With
+## Built with
 
 | Tech | Purpose |
-| ---- | ------- |
-| Streamlit | UI for viewing & managing groceries |
-| AWS Lambda | Serverless backend logic |
-| Amazon API Gateway | Exposes APIs to interact with Lambda |
-| Amazon DynamoDB | NoSQL database for item storage |
-| Amazon SNS | Sends expiry alerts via email/SMS |
-| Amazon EventBridge | Schedules daily expiry checks |
-| Spoonacular API | Fetches recipes from expiring ingredients |
-| Terraform | Infrastructure as Code |
-| Python | Core logic and backend functions |
+| --- | --- |
+| Streamlit | UI |
+| Amazon Cognito | Sign-in |
+| API Gateway (HTTP API) | API, checks the sign-in token and limits request rate |
+| AWS Lambda (Python 3.12) | Items API and daily expiry job |
+| Amazon DynamoDB | Item storage |
+| Amazon SES | Alert emails |
+| Amazon EventBridge | Daily schedule |
+| Terraform | Infrastructure |
 
----
-
-## 📁 Folder Structure
+## Layout
 
 ```
-📦 ShelfSense/
-├── terraform/          # Terraform configs (main.tf, variables.tf, etc.)
-├── lambda/             # All Lambda function .py and .zip files
-├── ui/                 # Streamlit frontend
-│   ├── pages/          # Streamlit subpages (Add, View, Analytics...)
-│   ├── utils/          # API utilities
-│   └── .env            # API Gateway + Spoonacular keys (not committed)
-├── .gitignore
-├── requirements.txt
-└── README.md
+api/        Lambda code (items.py, expiry.py)
+terraform/  Infrastructure
+ui/         Streamlit app
+tests/      Unit tests
 ```
 
----
+## Deploy
 
-## ⚙️ Setup Instructions
+1. Sign in to AWS (`aws login`).
+2. Create `terraform/terraform.tfvars` with `sender_email = "you@example.com"`.
+3. Run:
 
-### 1. 🔒 Create a `.env` file in `ui/`
+   ```bash
+   cd terraform
+   terraform init
+   terraform apply
+   ```
+
+4. Click the verification link SES emails to the sender address. While your SES account is in the
+   sandbox, alerts reach only verified addresses.
+
+If Terraform cannot find your `aws login` credentials, run
+`eval "$(aws configure export-credentials --format env)"` first.
+
+## Run the UI
+
+Create `ui/.env` from the Terraform outputs:
 
 ```env
-API_BASE_URL=https://your-api-id.execute-api.ap-south-1.amazonaws.com/dev
-SPOONACULAR_API_KEY=your_spoonacular_api_key
+API_BASE_URL=<terraform output -raw api_url>
+COGNITO_CLIENT_ID=<terraform output -raw client_id>
 ```
-
-### 2. 🏗 Deploy Infrastructure
 
 ```bash
-cd terraform
-terraform init
-terraform apply
+pip install -r ui/requirements.txt
+streamlit run ui/app.py
 ```
 
-### 3. 🧠 Package and Upload Lambda Code
+## Test
 
 ```bash
-cd lambda
-zip add_item_lambda.zip add_item_lambda.py
-zip get_items_lambda.zip get_items_lambda.py
-# repeat for other Lambda files
+uv run --with pytest --with boto3 python -m pytest -q
 ```
 
-### 4. 🚀 Run the UI
+## Author
 
-```bash
-cd ui
-python -m venv venv
-source venv/bin/activate  # or venv\Scripts\activate on Windows
-pip install -r requirements.txt
-streamlit run app.py
-```
-
----
-
-## 📬 Notifications
-
-ShelfSense uses Amazon SNS to send alerts:
-
-* ✅ Supports both **Email** and **SMS**
-* 🕒 Triggered every day at **8:30 AM IST** by AWS EventBridge
-* 💡 Items expiring within 2 days are notified
-
----
-
-## 🚀 Future Improvements (Optional)
-
-* 🔒 Add Cognito-based user authentication
-* 📱 Mobile responsiveness (via Streamlit Community Components)
-* 🧠 ML-based expiry prediction based on category
-* 📉 Enhanced analytics dashboard with charts
-
----
-
-## 👨‍💻 Author
-
-Made with 💚 by [Parth Yangandul](https://github.com/Parth-yangandul)
-
----
-
-## 📄 License
-
-MIT License. Feel free to use and contribute!
+[Parth Yangandul](https://github.com/Parth-yangandul) · MIT License
