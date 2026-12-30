@@ -35,3 +35,9 @@ secrets.yaml
 config.yaml
 
 lambda/*.zip
+.terraform/
+*.tfstate*
+*.tfvars
+tfplan
+build/
+__pycache__/
