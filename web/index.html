@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShelfSense</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>ShelfSense</h1>
+  <p id="message" role="status"></p>
+
+  <form id="auth">
+    <label>Email <input name="email" type="email" required autocomplete="username"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+    <label>Code from your email (to confirm) <input name="code" inputmode="numeric"></label>
+    <button value="signin">Sign in</button>
+    <button value="signup">Sign up</button>
+    <button value="confirm">Confirm email</button>
+  </form>
+
+  <main id="app" hidden>
+    <button id="signout">Sign out</button>
+
+    <h2>Food</h2>
+    <form id="add">
+      <label>Item <input name="item_name" required maxlength="100"></label>
+      <label>Expires <input name="expiry_date" type="date" required></label>
+      <label>Quantity <input name="quantity" maxlength="100"></label>
+      <button>Add</button>
+    </form>
+    <ul id="items"></ul>
+
+    <h2>Recipes</h2>
+    <button id="suggest">Suggest from what expires first</button>
+    <div id="recipes"></div>
+
+    <h2>Shopping list</h2>
+    <form id="shop"><label>Add <input name="name" required maxlength="100"></label><button>Add</button></form>
+    <ul id="shopping"></ul>
+
+    <h2>Household</h2>
+    <p id="members"></p>
+    <button id="invite">Create invite code</button>
+    <button id="leave" hidden>Leave household</button>
+    <form id="join"><label>Invite code <input name="code" required></label><button>Join</button></form>
+
+    <h2>Last 30 days</h2>
+    <p id="report"></p>
+  </main>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
