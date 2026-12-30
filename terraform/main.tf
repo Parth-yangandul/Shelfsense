@@ -1,295 +1,193 @@
-provider "aws" {
-  region = var.aws_region
+terraform {
+  required_providers {
+    aws     = { source = "hashicorp/aws", version = "~> 6.0" }
+    archive = { source = "hashicorp/archive", version = "~> 2.0" }
+  }
 }
 
-# DynamoDB Table
-resource "aws_dynamodb_table" "food_items" {
-  name         = var.dynamodb_table_name
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "user_id"
-  range_key    = "item_id"
+provider "aws" {
+  region = "ap-south-1"
+  default_tags {
+    tags = { Project = "shelfsense", Environment = "dev" }
+  }
+}
 
+variable "sender_email" { type = string }
+
+data "aws_caller_identity" "me" {}
+data "aws_region" "here" {}
+
+resource "aws_dynamodb_table" "items" {
+  name           = "shelfsense-items"
+  billing_mode   = "PROVISIONED"
+  read_capacity  = 5
+  write_capacity = 5
+  hash_key       = "user_id"
+  range_key      = "item_id"
   attribute {
     name = "user_id"
     type = "S"
   }
-
   attribute {
     name = "item_id"
     type = "S"
   }
+}
 
-  tags = {
-    Name        = "FoodItemsTable"
-    Environment = "dev"
+resource "aws_cognito_user_pool" "users" {
+  name                     = "shelfsense-users"
+  username_attributes      = ["email"]
+  auto_verified_attributes = ["email"]
+  password_policy {
+    minimum_length    = 10
+    require_lowercase = true
+    require_numbers   = true
   }
 }
 
-# IAM Role and Policies
-resource "aws_iam_role" "lambda_exec_role" {
-  name = var.lambda_exec_role_name
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role_policy.json
+resource "aws_cognito_user_pool_client" "app" {
+  name                          = "shelfsense-ui"
+  user_pool_id                  = aws_cognito_user_pool.users.id
+  explicit_auth_flows           = ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  prevent_user_existence_errors = "ENABLED"
 }
 
-data "aws_iam_policy_document" "lambda_assume_role_policy" {
-  statement {
-    effect = "Allow"
-    principals {
-      type        = "Service"
-      identifiers = ["lambda.amazonaws.com"]
+resource "aws_ses_email_identity" "sender" {
+  email = var.sender_email
+}
+
+data "archive_file" "api" {
+  type        = "zip"
+  source_dir  = "${path.module}/../api"
+  output_path = "${path.module}/build/api.zip"
+  excludes    = ["__pycache__"]
+}
+
+locals {
+  functions = {
+    items = {
+      env     = {}
+      actions = ["dynamodb:PutItem", "dynamodb:Query", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+      extra   = []
     }
-    actions = ["sts:AssumeRole"]
+    expiry = {
+      env     = { SENDER_EMAIL = var.sender_email }
+      actions = ["dynamodb:Scan"]
+      extra = [{
+        Effect   = "Allow"
+        Action   = ["ses:SendEmail"]
+        Resource = "arn:aws:ses:${data.aws_region.here.region}:${data.aws_caller_identity.me.account_id}:identity/*"
+      }]
+    }
   }
 }
 
-resource "aws_iam_policy" "lambda_policy" {
-  name        = var.lambda_basic_policy_name
-  description = "Lambda policy for ShelfSense basic operations"
-  policy      = data.aws_iam_policy_document.lambda_policy_doc.json
+resource "aws_cloudwatch_log_group" "fn" {
+  for_each          = local.functions
+  name              = "/aws/lambda/shelfsense-${each.key}"
+  retention_in_days = 7
 }
 
-data "aws_iam_policy_document" "lambda_policy_doc" {
-  statement {
-    actions = [
-      "logs:CreateLogGroup",
-      "logs:CreateLogStream",
-      "logs:PutLogEvents"
-    ]
-    resources = ["*"]
-    effect    = "Allow"
-  }
-  statement {
-    actions = [
-      "dynamodb:PutItem",
-      "dynamodb:GetItem",
-      "dynamodb:Scan",
-      "dynamodb:Query"
-    ]
-    resources = ["*"]
-    effect    = "Allow"
-  }
+resource "aws_iam_role" "fn" {
+  for_each = local.functions
+  name     = "shelfsense-${each.key}"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
 }
 
-resource "aws_iam_role_policy_attachment" "lambda_policy_attach" {
-  role       = aws_iam_role.lambda_exec_role.name
-  policy_arn = aws_iam_policy.lambda_policy.arn
+resource "aws_iam_role_policy" "fn" {
+  for_each = local.functions
+  role     = aws_iam_role.fn[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([
+      { Effect = "Allow", Action = each.value.actions, Resource = aws_dynamodb_table.items.arn },
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn[each.key].arn}:*" },
+    ], each.value.extra)
+  })
 }
 
-resource "aws_iam_policy" "lambda_sns_policy" {
-  name   = var.lambda_sns_policy_name
-  policy = data.aws_iam_policy_document.lambda_sns_doc.json
-}
-
-data "aws_iam_policy_document" "lambda_sns_doc" {
-  statement {
-    effect = "Allow"
-    actions = [
-      "logs:*",
-      "dynamodb:*",
-      "sns:Publish"
-    ]
-    resources = ["*"]
-  }
-}
-
-resource "aws_iam_role_policy_attachment" "lambda_sns_policy_attach" {
-  role       = aws_iam_role.lambda_exec_role.name
-  policy_arn = aws_iam_policy.lambda_sns_policy.arn
-}
-
-# Lambda Functions
-resource "aws_lambda_function" "add_item_lambda" {
-  function_name    = "add_item_lambda"
-  handler          = "add_item_lambda.lambda_handler"
-  runtime          = "python3.9"
-  filename         = var.lambda_add_zip
-  source_code_hash = filebase64sha256(var.lambda_add_zip)
-  role             = aws_iam_role.lambda_exec_role.arn
-}
-
-resource "aws_lambda_function" "get_items_lambda" {
-  function_name    = "get_items_lambda"
-  filename         = var.lambda_get_zip
-  handler          = "get_items_lambda.lambda_handler"
-  runtime          = "python3.9"
-  role             = aws_iam_role.lambda_exec_role.arn
+resource "aws_lambda_function" "fn" {
+  for_each         = local.functions
+  function_name    = "shelfsense-${each.key}"
+  role             = aws_iam_role.fn[each.key].arn
+  runtime          = "python3.12"
+  handler          = "${each.key}.handler"
+  filename         = data.archive_file.api.output_path
+  source_code_hash = data.archive_file.api.output_base64sha256
+  timeout          = each.key == "expiry" ? 60 : 10
   environment {
-    variables = {
-      DYNAMODB_TABLE = aws_dynamodb_table.food_items.name
-    }
+    variables = merge({ TABLE_NAME = aws_dynamodb_table.items.name }, each.value.env)
+  }
+  depends_on = [aws_cloudwatch_log_group.fn, aws_iam_role_policy.fn]
+}
+
+resource "aws_apigatewayv2_api" "api" {
+  name          = "shelfsense"
+  protocol_type = "HTTP"
+}
+
+resource "aws_apigatewayv2_authorizer" "jwt" {
+  api_id           = aws_apigatewayv2_api.api.id
+  name             = "cognito"
+  authorizer_type  = "JWT"
+  identity_sources = ["$request.header.Authorization"]
+  jwt_configuration {
+    issuer   = "https://cognito-idp.${data.aws_region.here.region}.amazonaws.com/${aws_cognito_user_pool.users.id}"
+    audience = [aws_cognito_user_pool_client.app.id]
   }
 }
 
-resource "aws_lambda_function" "update_item_lambda" {
-  function_name    = "update_item_lambda"
-  filename         = var.lambda_update_zip
-  handler          = "update_item_lambda.lambda_handler"
-  runtime          = "python3.9"
-  role             = aws_iam_role.lambda_exec_role.arn
-  environment {
-    variables = {
-      DYNAMODB_TABLE = aws_dynamodb_table.food_items.name
-    }
+resource "aws_apigatewayv2_integration" "items" {
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.fn["items"].invoke_arn
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "items" {
+  for_each           = toset(["GET /items", "POST /items", "PATCH /items/{id}", "DELETE /items/{id}"])
+  api_id             = aws_apigatewayv2_api.api.id
+  route_key          = each.value
+  target             = "integrations/${aws_apigatewayv2_integration.items.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+}
+
+resource "aws_apigatewayv2_stage" "default" {
+  api_id      = aws_apigatewayv2_api.api.id
+  name        = "$default"
+  auto_deploy = true
+  default_route_settings {
+    throttling_burst_limit = 10
+    throttling_rate_limit  = 5
   }
 }
 
-resource "aws_lambda_function" "check_expiry_lambda" {
-  function_name    = "check_expiry_lambda"
-  handler          = "check_expiry_lambda.lambda_handler"
-  runtime          = "python3.9"
-  filename         = var.lambda_check_zip
-  source_code_hash = filebase64sha256(var.lambda_check_zip)
-  role             = aws_iam_role.lambda_exec_role.arn
-  environment {
-    variables = {
-      SNS_TOPIC_ARN = aws_sns_topic.expiry_alerts.arn
-      SPOONACULAR_API_KEY = var.spoonacular_api_key
-    }
-  }
-}
-
-# SNS Topic and Subscription
-resource "aws_sns_topic" "expiry_alerts" {
-  name = var.sns_topic_name
-}
-
-resource "aws_sns_topic_subscription" "alert_sms" {
-  topic_arn = aws_sns_topic.expiry_alerts.arn
-  protocol  = "sms"
-  endpoint  = var.alert_sms_endpoint
-}
-
-# CloudWatch Events
-resource "aws_cloudwatch_event_rule" "daily_expiry_check" {
-  name                = "daily-expiry-check"
-  description         = "Triggers check_expiry_lambda every day at 8:30 AM IST"
-  schedule_expression = var.expiry_schedule_cron
-}
-
-resource "aws_cloudwatch_event_target" "invoke_check_expiry_lambda" {
-  rule      = aws_cloudwatch_event_rule.daily_expiry_check.name
-  target_id = "CheckExpiryLambdaTarget"
-  arn       = aws_lambda_function.check_expiry_lambda.arn
-}
-
-resource "aws_lambda_permission" "allow_eventbridge_to_invoke_lambda" {
-  statement_id  = "AllowExecutionFromEventBridge"
+resource "aws_lambda_permission" "api" {
+  statement_id  = "api"
   action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.check_expiry_lambda.function_name
+  function_name = aws_lambda_function.fn["items"].function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
+}
+
+resource "aws_cloudwatch_event_rule" "daily" {
+  name                = "shelfsense-daily-expiry"
+  schedule_expression = "cron(0 3 * * ? *)" # 08:30 IST
+}
+
+resource "aws_cloudwatch_event_target" "daily" {
+  rule = aws_cloudwatch_event_rule.daily.name
+  arn  = aws_lambda_function.fn["expiry"].arn
+}
+
+resource "aws_lambda_permission" "daily" {
+  statement_id  = "daily"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["expiry"].function_name
   principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.daily_expiry_check.arn
-}
-
-# API Gateway & Resources
-resource "aws_api_gateway_rest_api" "shelf_api" {
-  name        = var.api_name
-  description = var.api_description
-}
-
-resource "aws_api_gateway_resource" "add_item_resource" {
-  rest_api_id = aws_api_gateway_rest_api.shelf_api.id
-  parent_id   = aws_api_gateway_rest_api.shelf_api.root_resource_id
-  path_part   = "add-item"
-}
-
-resource "aws_api_gateway_method" "post_method" {
-  rest_api_id   = aws_api_gateway_rest_api.shelf_api.id
-  resource_id   = aws_api_gateway_resource.add_item_resource.id
-  http_method   = "POST"
-  authorization = "NONE"
-}
-
-resource "aws_api_gateway_integration" "lambda_integration" {
-  rest_api_id             = aws_api_gateway_rest_api.shelf_api.id
-  resource_id             = aws_api_gateway_resource.add_item_resource.id
-  http_method             = aws_api_gateway_method.post_method.http_method
-  integration_http_method = "POST"
-  type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.add_item_lambda.invoke_arn
-}
-
-resource "aws_lambda_permission" "apigw_invoke" {
-  statement_id  = "AllowAPIGatewayInvoke"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.add_item_lambda.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.shelf_api.execution_arn}/*/*"
-}
-
-resource "aws_api_gateway_resource" "get_items_resource" {
-  rest_api_id = aws_api_gateway_rest_api.shelf_api.id
-  parent_id   = aws_api_gateway_rest_api.shelf_api.root_resource_id
-  path_part   = "get-items"
-}
-
-resource "aws_api_gateway_method" "get_items_method" {
-  rest_api_id   = aws_api_gateway_rest_api.shelf_api.id
-  resource_id   = aws_api_gateway_resource.get_items_resource.id
-  http_method   = "GET"
-  authorization = "NONE"
-}
-
-resource "aws_api_gateway_integration" "get_items_integration" {
-  rest_api_id             = aws_api_gateway_rest_api.shelf_api.id
-  resource_id             = aws_api_gateway_resource.get_items_resource.id
-  http_method             = aws_api_gateway_method.get_items_method.http_method
-  integration_http_method = "POST"
-  type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.get_items_lambda.invoke_arn
-}
-
-resource "aws_lambda_permission" "apigw_get_items" {
-  statement_id  = "AllowAPIGatewayInvokeGetItems"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.get_items_lambda.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.shelf_api.execution_arn}/*/*"
-}
-
-resource "aws_api_gateway_resource" "update_item" {
-  rest_api_id = aws_api_gateway_rest_api.shelf_api.id
-  parent_id   = aws_api_gateway_rest_api.shelf_api.root_resource_id
-  path_part   = "update-item"
-}
-
-resource "aws_api_gateway_method" "post_update_item" {
-  rest_api_id   = aws_api_gateway_rest_api.shelf_api.id
-  resource_id   = aws_api_gateway_resource.update_item.id
-  http_method   = "POST"
-  authorization = "NONE"
-}
-
-resource "aws_api_gateway_integration" "update_item_lambda" {
-  rest_api_id             = aws_api_gateway_rest_api.shelf_api.id
-  resource_id             = aws_api_gateway_resource.update_item.id
-  http_method             = aws_api_gateway_method.post_update_item.http_method
-  integration_http_method = "POST"
-  type                    = "AWS_PROXY"
-  uri                     = aws_lambda_function.update_item_lambda.invoke_arn
-}
-
-resource "aws_lambda_permission" "apigw_update_item" {
-  statement_id  = "AllowAPIGatewayInvokeUpdateItem"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.update_item_lambda.function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.shelf_api.execution_arn}/*/POST/update-item"
-}
-
-resource "aws_api_gateway_deployment" "shelf_api_deployment" {
-  rest_api_id = aws_api_gateway_rest_api.shelf_api.id
-  triggers = {
-    redeploy = timestamp()
-  }
-  depends_on = [
-    aws_api_gateway_integration.lambda_integration,
-    aws_api_gateway_integration.get_items_integration,
-    aws_api_gateway_integration.update_item_lambda
-  ]
-}
-
-resource "aws_api_gateway_stage" "dev" {
-  stage_name    = "dev"
-  rest_api_id   = aws_api_gateway_rest_api.shelf_api.id
-  deployment_id = aws_api_gateway_deployment.shelf_api_deployment.id
+  source_arn    = aws_cloudwatch_event_rule.daily.arn
 }
