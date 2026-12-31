@@ -162,3 +162,19 @@ def test_shopping_list():
     assert [e["name"] for e in call("GET /shopping")[1]] == ["Eggs"]
     assert call("DELETE /shopping/{id}", item_id=entry["id"])[0] == 200
     assert call("GET /shopping")[1] == []
+
+
+def test_client_error_and_report_are_logged(caplog):
+    status, _ = call("POST /client-errors", body={
+        "type": "TypeError", "message": "x is undefined",
+        "recent": ["GET /items 200", "GET /my-own-words 200"]})
+    assert status == 202
+    logged = next(r for r in caplog.records if r.getMessage() == "client error")
+    assert (logged.levelname, logged.recent) == ("ERROR", ["GET /items 200"])
+    status, body = call("POST /reports", body={"text": "the date is wrong"})
+    assert status == 202 and len(body["reference"]) == 12
+
+
+@pytest.mark.parametrize("body", [{"text": "  "}, {"text": 5}, "not json", "[]"])
+def test_bad_report_is_refused(body):
+    assert call("POST /reports", body=body)[0] == 400

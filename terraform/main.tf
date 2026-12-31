@@ -195,6 +195,7 @@ resource "aws_apigatewayv2_route" "items" {
     "GET /items", "POST /items", "PATCH /items/{id}", "DELETE /items/{id}",
     "GET /report", "GET /shopping", "POST /shopping", "DELETE /shopping/{id}",
     "GET /household", "POST /household/invite", "POST /household/join", "POST /household/leave",
+    "POST /client-errors", "POST /reports",
   ])
   api_id             = aws_apigatewayv2_api.api.id
   route_key          = each.value
