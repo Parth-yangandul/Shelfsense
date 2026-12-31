@@ -157,7 +157,7 @@ def client_request(route, event):
     recent = [c for c in recent[-5:] if isinstance(c, str) and SAFE_CALL.fullmatch(c)]
     if route == "POST /client-errors":
         log.error("client error", extra={
-            "source": "browser", "errorType": short("type", 40) or "Error",
+            "source": "browser", "clientType": short("type", 40) or "Error",
             "userText": short("message", 300), "file": short("file", 40), "recent": recent})
         return reply(202, {"message": "recorded"})
     text = short("text", 1000).strip()

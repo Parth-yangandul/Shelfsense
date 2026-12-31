@@ -170,7 +170,7 @@ def test_client_error_and_report_are_logged(caplog):
         "recent": ["GET /items 200", "GET /my-own-words 200"]})
     assert status == 202
     logged = next(r for r in caplog.records if r.getMessage() == "client error")
-    assert (logged.levelname, logged.recent) == ("ERROR", ["GET /items 200"])
+    assert (logged.levelname, logged.clientType, logged.recent) == ("ERROR", "TypeError", ["GET /items 200"])
     status, body = call("POST /reports", body={"text": "the date is wrong"})
     assert status == 202 and len(body["reference"]) == 12
 

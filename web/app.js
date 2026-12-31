@@ -89,7 +89,7 @@ async function draw() {
       ["Used", done("used")],
       ["Wasted", done("wasted")],
       ["Delete", () => api("DELETE", `/items/${item.item_id}`)],
-      ["To shopping list", () => api("POST", "/shopping", { name: item.name.trim() })],
+      ["To shopping list", () => api("POST", "/shopping", { name: item.item_name })],
     ]);
   }));
   $("shopping").replaceChildren(...shopping.map((entry) =>
