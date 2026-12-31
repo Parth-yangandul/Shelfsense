@@ -2,6 +2,33 @@ const $ = (id) => document.getElementById(id);
 const say = (text) => { $("message").textContent = text; };
 let token = sessionStorage.getItem("token");
 
+const recent = [];
+let told = 0;
+function note(method, path, status) {
+  recent.push(`${method} ${path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/{id}")} ${status}`);
+  recent.splice(0, recent.length - 5);
+}
+// best effort: reporting an error must never cause another
+async function tell(type, message, file) {
+  if (!token || told >= 5) return;
+  told += 1;
+  try {
+    await fetch(CONFIG.apiUrl + "/client-errors", {
+      method: "POST",
+      headers: { Authorization: token, "Content-Type": "application/json" },
+      body: JSON.stringify({ type, message: String(message), file, recent }),
+    });
+  } catch {}
+}
+// a plain Error is a message we meant to show; anything else is a bug
+function crashed(error) {
+  if (error && error.name !== "Error") {
+    tell(error.name, error.message, /([\w-]+\.js):\d+/.exec(error.stack || "")?.[1] || "");
+  }
+}
+window.onerror = (message, source, line, column, error) => crashed(error);
+window.onunhandledrejection = (event) => crashed(event.reason);
+
 async function cognito(action, body) {
   const res = await fetch("https://cognito-idp.ap-south-1.amazonaws.com/", {
     method: "POST",
@@ -21,7 +48,9 @@ async function api(method, path, body) {
     method,
     headers: { Authorization: token, ...(body && { "Content-Type": "application/json" }) },
     body: body && JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error("Could not reach the server"); });  // a network blip is not a bug
+  note(method, path, res.status);
+  if (res.status >= 500) tell("HttpError", `${method} ${path} ${res.status}`, "app.js");
   if (res.status === 401) { signOut(); throw new Error("Please sign in again"); }
   const data = await res.json();
   if (!res.ok) throw new Error(data.message || "Something went wrong");
@@ -32,7 +61,7 @@ async function api(method, path, body) {
 const act = (work) => async (event) => {
   event.preventDefault();
   say("");
-  try { await work(event); if (token) await draw(); } catch (error) { say(error.message); }
+  try { await work(event); if (token) await draw(); } catch (error) { crashed(error); say(error.message); }
 };
 
 function row(text, buttons) {
@@ -104,6 +133,12 @@ $("auth").onsubmit = act(async (event) => {
 
 $("signout").onclick = signOut;
 
+$("problem").onsubmit = act(async (event) => {
+  const { reference } = await api("POST", "/reports", { text: new FormData(event.target).get("text"), recent });
+  event.target.reset();
+  say(`Thank you. Your reference is ${reference}. What you wrote stays private.`);
+});
+
 for (const [id, path] of [["add", "/items"], ["shop", "/shopping"], ["join", "/household/join"]]) {
   $(id).onsubmit = act(async (event) => {
     await api("POST", path, Object.fromEntries(new FormData(event.target)));
@@ -135,4 +170,4 @@ $("suggest").onclick = act(async () => {
 });
 
 show();
-if (token) draw().catch((error) => say(error.message));
+if (token) draw().catch((error) => { crashed(error); say(error.message); });

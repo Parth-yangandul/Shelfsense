@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import uuid
@@ -16,6 +17,11 @@ log = logging.getLogger()
 VERSION = os.environ.get("VERSION", "local")
 
 FIELDS = ("item_name", "expiry_date", "quantity")
+# only our own routes, so a caller cannot put their own words into what monitoring publishes
+SAFE_CALL = re.compile(
+    r"(GET|POST|PATCH|DELETE) /(items(/\{id\})?|shopping(/\{id\})?|household(/(invite|join|leave))?"
+    r"|report|reports|recipes) \d{3}"
+)
 
 
 def reply(status, body):
@@ -135,6 +141,34 @@ def report(kitchen):
                        "top_wasted": [list(pair) for pair in Counter(wasted).most_common(5)]})
 
 
+def client_request(route, event):
+    """Log what the browser or the user tells us. Monitoring reads these lines."""
+    try:
+        data = json.loads(event.get("body") or "")
+    except json.JSONDecodeError:
+        raise ValueError("body must be JSON")
+    if not isinstance(data, dict):
+        raise ValueError("body must be a JSON object")
+
+    def short(name, limit):
+        return data[name][:limit] if isinstance(data.get(name), str) else ""
+
+    recent = data.get("recent") if isinstance(data.get("recent"), list) else []
+    recent = [c for c in recent[-5:] if isinstance(c, str) and SAFE_CALL.fullmatch(c)]
+    if route == "POST /client-errors":
+        log.error("client error", extra={
+            "source": "browser", "errorType": short("type", 40) or "Error",
+            "userText": short("message", 300), "file": short("file", 40), "recent": recent})
+        return reply(202, {"message": "recorded"})
+    text = short("text", 1000).strip()
+    if not text:
+        raise ValueError("describe the problem")
+    reference = uuid.uuid4().hex[:12]
+    log.error("user report", extra={
+        "source": "report", "reportId": reference, "userText": text, "recent": recent})
+    return reply(202, {"reference": reference})
+
+
 def items_request(event):
     claims = event["requestContext"]["authorizer"]["jwt"]["claims"]
     sub = claims["sub"]  # never taken from the request
@@ -142,6 +176,8 @@ def items_request(event):
     route = event["routeKey"]
     item_id = (event.get("pathParameters") or {}).get("id")
     try:
+        if route in ("POST /client-errors", "POST /reports"):
+            return client_request(route, event)
         if "/household" in route:
             return household_request(route, event, sub, email)
         kitchen = household(sub)
